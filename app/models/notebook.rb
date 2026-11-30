@@ -45,7 +45,7 @@ class Notebook < ApplicationRecord
     callbacks: :async
 
   # Custom searchable fields
-  def self.custom_search_data
+  def self.custom_search_data(notebook)
     {}
   end
 
