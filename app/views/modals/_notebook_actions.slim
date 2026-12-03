@@ -7,14 +7,14 @@ div.modal.fade id="sharingModal" aria-labelledby="shareHeader" aria-describedby=
         button.close data-dismiss="modal" aria-label="Close Dialog" &times;
       div.modal-body
         form id="sharingForm" enctype="multipart/form-data" data-toggle="validator"
-          div.alert-container
-            div.alert.alert-info.modal-alert
-              i.fa.fa-info-circle aria-hidden="true"
-              span Sharing a notebook with individuals will also give them edit access to the notebook.
           div.form-group
             div.input-group
-              label.input-group-addon.input-min-width for="shareWithEmail" Share with
-              input.form-control id="shareWithEmail" type="text" name="shares" placeholder="Enter usernames"
+              label.input-group-addon.input-min-width for="shareViewWithEmail" Share with view permissions
+              input.form-control id="shareViewWithEmail" type="text" name="shares_view" placeholder="Enter usernames"
+          div.form-group
+            div.input-group
+              label.input-group-addon.input-min-width for="shareEditWithEmail" Share with edit permissions
+              input.form-control id="shareEditWithEmail" type="text" name="shares_edit" placeholder="Enter usernames"
           div.form-group.has-feedback
             div.input-group
               label.input-group-addon.input-min-width for="shareNotebookMessage" Message

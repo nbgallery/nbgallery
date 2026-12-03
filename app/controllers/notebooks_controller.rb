@@ -410,12 +410,12 @@ class NotebooksController < ApplicationController
 
   # GET /notebooks/:uuid/shares
   def shares
-    render json: { shares: @notebook.shares.map(&:user_name) }
+    render json: { shares: @notebook.shared_users.map(&:user_name) }
   end
 
   # PATCH /notebooks/:uuid/shares
   def shares=
-    to_remove, to_add, non_member_emails, errors = share_params
+    to_remove, to_add, to_update, non_member_emails, errors = share_params
     if @notebook.owner_type == "User"
       @owner = User.find_by(id: @notebook.owner_id)
     end
@@ -433,26 +433,35 @@ class NotebooksController < ApplicationController
     end
 
     # Remove share for deleted usernames
-    to_remove.each {|user| @notebook.shares.destroy(user)}
+    @notebook.shares.where(user: to_remove).destroy_all unless to_remove.empty?
 
-    # Add share for new usernames
-    to_add.each do |user|
-      @notebook.shares << user
+    # Add share for new usernames with their respective `can_edit` permission
+    added_users = []
+    to_add.each do |user, can_edit|
+      @notebook.shares.create!(user: user, can_edit: can_edit)
+      added_users << user
       clickstream('shared notebook', tracking: user.user_name)
     end
 
-    unless to_add.empty?
+    # Toggle `can_edit` for existing shared users whose permission changed
+    to_update.each do |share_record, new_can_edit|
+      share_record.update!(can_edit: new_can_edit)
+      clickstream('updated notebook share permissions', tracking: share_record.user.user_name)
+    end
+
+    # Only send initial share emails to newly added users (not permission toggles)
+    unless added_users.empty?
       NotebookMailer.share(
         @notebook,
         @user,
-        to_add.map(&:email),
+        added_users.map(&:email),
         params[:message],
         request.base_url
       ).deliver
     end
     @notebook.save
 
-    # Email owner individually if a shared user shared with more people (or removed sharers)
+    # Email owner individually if a shared user shared with more people (or removed sharers/changed permissions)
     if @notebook.owner_type == "User" && @owner.id != @user.id
       NotebookMailer.notify_owner_of_change(
         @notebook,
@@ -476,8 +485,11 @@ class NotebooksController < ApplicationController
       )
     end
     flash[:success] = "Successfully updated shared users for notebook. In addition, all current shared users have been updated of this change in notebook ownership."
+    reloaded_shares = @notebook.shares.includes(:user).reload
     render json: {
-      shares: @notebook.shares.map(&:user_name),
+      shares: reloaded_shares.map { |s| s.user.user_name },
+      shares_view: reloaded_shares.reject(&:can_edit?).map { |s| s.user.user_name },
+      shares_edit: reloaded_shares.select(&:can_edit?).map { |s| s.user.user_name },
       non_members: non_member_emails
     }
   end
@@ -970,11 +982,12 @@ class NotebooksController < ApplicationController
   def shared_with_me
     score_str = '(IF(SUM(score), SUM(score), 0.0) + trendiness + IF(review, review, 0.0) + ' \
       'IF(health IS NOT NULL, 2.0 * health - 1.0, 0.0)) AS score'
-    @notebooks = @user.shares.joins('JOIN notebook_summaries ON (notebook_summaries.notebook_id = notebooks.id)')
+    @notebooks = @user.shared_notebooks.joins('JOIN notebook_summaries ON (notebook_summaries.notebook_id = notebooks.id)')
     hint = "USE INDEX (#{@suggested_notebooks_user_id_fk})" if @suggested_notebooks_user_id_fk
     prefix = "LEFT OUTER JOIN suggested_notebooks #{hint} ON (suggested_notebooks.notebook_id = notebooks.id"
     @notebooks = @notebooks.joins(prefix + " AND suggested_notebooks.user_id = #{@user.id})").select([
       'notebooks.*',
+      'shares.can_edit AS shared_can_edit', # Optional: exposes edit permission directly on each Notebook record
       'views',
       'stars',
       'runs',
@@ -1148,32 +1161,60 @@ class NotebooksController < ApplicationController
   end
 
   def share_params
-    old_shares = @notebook.shares.map(&:user_name)
-    new_shares =
-      if params[:shares].is_a? Array
-        params[:shares]
-      else
-        params[:shares].parse_csv.map(&:strip) rescue []
-      end
+    # Map existing Share records by user_name for O(1) lookup: { "alice" => #<Share ...> }
+    existing_shares_by_username = @notebook.shares.includes(:user).index_by { |s| s.user.user_name }
 
-    to_remove = (old_shares - new_shares).map do |share|
-      User.find_by(user_name: share)
-    end
+    view_usernames = parse_share_list(params[:shares_view])
+    edit_usernames = parse_share_list(params[:shares_edit])
 
-    to_add = []
+    # Build a unified map of desired permissions: { "username" => can_edit_boolean }
+    # If a user is in both lists, `shares_edit` (true) takes precedence.
+    desired_permissions = {}
+    view_usernames.each { |username| desired_permissions[username] = false }
+    edit_usernames.each { |username| desired_permissions[username] = true }
+
+    # 1. Users removed from both lists
+    removed_usernames = existing_shares_by_username.keys - desired_permissions.keys
+    to_remove = removed_usernames.map { |username| existing_shares_by_username[username].user }
+
+    to_add = []          # Array of [User, can_edit_boolean]
+    to_update = []       # Array of [Share, new_can_edit_boolean]
     non_member_emails = []
     errors = []
-    (new_shares - old_shares).each do |share|
-      user = User.find_by(user_name: share)
-      if user
-        to_add << user
-      elsif GalleryLib.valid_email?(share) && GalleryConfig.share_by_email
-        non_member_emails << share
+
+    # 2. Evaluate all desired usernames (both new and existing)
+    desired_permissions.each do |username, desired_can_edit|
+      if existing_shares_by_username.key?(username)
+        # User already has a share; check if `can_edit` was toggled
+        share_record = existing_shares_by_username[username]
+        if share_record.can_edit != desired_can_edit
+          to_update << [share_record, desired_can_edit]
+        end
       else
-        # Everything must be valid username OR well-formed email address
-        errors << share
+        # New share (or non-member email / invalid input)
+        user = User.find_by(user_name: username)
+        if user
+          to_add << [user, desired_can_edit]
+        elsif GalleryLib.valid_email?(username) && GalleryConfig.share_by_email
+          non_member_emails << username
+        else
+          errors << username
+        end
       end
     end
-    [to_remove, to_add, non_member_emails, errors]
+
+    [to_remove, to_add, to_update, non_member_emails, errors]
+  end
+
+  private
+
+  def parse_share_list(raw_param)
+    return [] if raw_param.blank?
+
+    if raw_param.is_a?(Array)
+      raw_param.map(&:to_s).map(&:strip).reject(&:blank?)
+    else
+      raw_param.to_s.parse_csv.map(&:strip).reject(&:blank?) rescue []
+    end
   end
 end
