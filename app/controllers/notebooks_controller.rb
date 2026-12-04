@@ -410,7 +410,12 @@ class NotebooksController < ApplicationController
 
   # GET /notebooks/:uuid/shares
   def shares
-    render json: { shares: @notebook.shared_users.map(&:user_name) }
+    current_shares = @notebook.shares.includes(:user)
+    render json: {
+      shares: current_shares.map { |s| s.user.user_name },
+      shares_view: current_shares.reject(&:can_edit?).map { |s| s.user.user_name },
+      shares_edit: current_shares.select(&:can_edit?).map { |s| s.user.user_name }
+    }
   end
 
   # PATCH /notebooks/:uuid/shares
