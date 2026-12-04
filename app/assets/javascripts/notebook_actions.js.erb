@@ -272,15 +272,7 @@ $(document).ready(function(){
   /* ===================================== */
   /* ==== Sharing Notebook Ownership ===== */
   /* ===================================== */
-  /* Share with User modal has submit button disabled until a username is added as token */
-  $('#shareWithEmail').on('change', function() {
-    if ($('#sharingForm .token').length) {
-      $('#sharingModalSubmit').attr('disabled', false);
-    }
-    else {
-      $('#sharingModalSubmit').attr('disabled', true);
-    }
-  })
+  
 
   /* Share notebook with user functionality */
   $('#sharingForm').on('submit', function(e){
@@ -314,64 +306,86 @@ $(document).ready(function(){
     });
     return false;
   });
+  
+  /* Share with User modal has submit button disabled until a username is added as token */  
+  // Helper to evaluate whether the submit button should be enabled
+  function updateSharingSubmitButton() {
+    var hadInitialShares = Boolean($('#sharingForm').data('had-initial-shares'));
+    var totalTokens = $('#sharingForm .token').length;
 
-  $('#sharingModal').on('show.bs.modal',function(){
-    $('#shareWithEmail').tokenfield({
+    // Safely read values (prevents `undefined !== ''` from evaluating to true)
+    var viewTyping = ($('#shareViewWithEmail-tokenfield').val() || '').trim().length > 0;
+    var editTyping = ($('#shareEditWithEmail-tokenfield').val() || '').trim().length > 0;
+    var isCurrentlyTyping = viewTyping || editTyping;
+
+    if (hadInitialShares) {
+      $('#sharingModalSubmit').attr('disabled', isCurrentlyTyping);
+    } else {
+      $('#sharingModalSubmit').attr('disabled', !(totalTokens > 0 && !isCurrentlyTyping));
+    }
+  }
+
+  // Fire after Tokenfield finishes creating or removing a token and clearing the input
+  $('#shareViewWithEmail, #shareEditWithEmail').on('tokenfield:createdtoken tokenfield:removedtoken', function() {
+    updateSharingSubmitButton();
+  });
+
+  // Fire while the user types or backspaces in either tokenfield input
+  $(document).on('input keyup', '#shareViewWithEmail-tokenfield, #shareEditWithEmail-tokenfield', function() {
+    updateSharingSubmitButton();
+  });
+
+  $('#sharingModal').on('show.bs.modal', function() {
+    // Note the comma separating the two IDs!
+    $('#shareEditWithEmail, #shareViewWithEmail').tokenfield({
       minLength: 0,
       showAutocompleteOnFocus: true,
       delimiter: [',',' ','$',';','#','%','^','&','(',')','*','!'],
-      autocomplete:{
-        source: function(request, response){
+      autocomplete: {
+        source: function(request, response) {
           $.ajax({
             method: 'GET',
             url: '/users',
             headers: {
               Accept: 'application/json'
             },
-            data:{
+            data: {
               prefix: request.term
             },
-            success: function(data){
+            success: function(data) {
               response(data);
             },
-            error: function(response){
-              makeAlert('error', '#sharingForm .alert-container' , 'Error loading list of all users: ' + response.responseText);
+            error: function(response) {
+              makeAlert('error', '#sharingForm .alert-container', 'Error loading list of all users: ' + response.responseText);
             }
-          })
+          });
         },
         delay: 100,
         minLength: 3,
         autoFocus: true
-       }
+      }
     });
-    var seconds = new Date().getTime()/1000;
+    var seconds = new Date().getTime() / 1000;
     $.ajax({
       method: 'GET',
       url: '/notebooks/' + id + '/shares?seconds=' + seconds,
       headers: {
         Accept: 'application/json'
       },
-      success: function(json){
-        $('#shareWithEmail').tokenfield('setTokens', json['shares']);
-        // If haven't shared with anyone yet, check that user has been added before undisabling the submit button
-        if ($('#sharingForm .token').length == 0) {
-          $('#shareWithEmail-tokenfield').on('keyup', function() {
-            // If at least one username token exists and user isn't in the middle of typing in another
-            if ($('#sharingForm .token').length && $('#shareWithEmail-tokenfield').val() == '') {
-              $('#sharingModalSubmit').attr('disabled', false);
-            }
-            else {
-              $('#sharingModalSubmit').attr('disabled', true);
-            }
-          })
-        }
-        // Else if notebook already had one or more users, keep button undisabled in case they remove users
-        else {
-          $('#sharingModalSubmit').attr('disabled', false);
-        }
+      success: function(json) {
+        var viewShares = json['shares_view'] || [];
+        var editShares = json['shares_edit'] || [];
+
+        // Set flag BEFORE setTokens triggers tokenfield events
+        $('#sharingForm').data('had-initial-shares', (viewShares.length + editShares.length) > 0);
+
+        $('#shareViewWithEmail').tokenfield('setTokens', viewShares);
+        $('#shareEditWithEmail').tokenfield('setTokens', editShares);
+
+        updateSharingSubmitButton();
       },
-      error: function(){
-        makeAlert('error', '#sharingForm .alert-container' , 'Action failed: ' + response.statusText);
+      error: function(response) {
+        makeAlert('error', '#sharingForm .alert-container', 'Action failed: ' + response.statusText);
       }
     });
   });

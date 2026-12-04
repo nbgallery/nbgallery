@@ -17,7 +17,8 @@ class Notebook < ApplicationRecord
   has_many :notebook_similarities, dependent: :destroy
   has_many :users_also_views, dependent: :destroy
   has_many :feedbacks, dependent: :destroy
-  has_and_belongs_to_many :shares, class_name: 'User', join_table: 'shares'
+  has_many :shares, dependent: :destroy
+  has_many :shared_users, through: :shares, source: :user
   has_and_belongs_to_many :stars, class_name: 'User', join_table: 'stars'
   has_many :code_cells, dependent: :destroy
   has_many :executions, through: :code_cells
@@ -55,7 +56,7 @@ class Notebook < ApplicationRecord
       public: public,
       owner_type: owner_type,
       owner_id: owner_id,
-      shares: shares.map(&:id),
+      shares: shares.map(&:user_id),
 
       # Sorting fields
       updated_at: content_updated_at,
@@ -284,7 +285,7 @@ class Notebook < ApplicationRecord
   # Helper function to join things with a permissions clause
   def self.editable_join(thing, user, use_admin=false)
     relation = thing
-      .joins("LEFT OUTER JOIN shares ON (shares.notebook_id = notebooks.id AND shares.user_id = #{user.id})")
+      .joins("LEFT OUTER JOIN shares ON (shares.notebook_id = notebooks.id AND shares.user_id = #{user.id} AND shares.can_edit)")
       .where(
         "(owner_type = 'User' AND owner_id = ?) OR " \
         "(owner_type = 'Group' AND owner_id IN (?)) OR " \

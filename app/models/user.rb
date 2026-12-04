@@ -101,7 +101,8 @@ class User < ApplicationRecord
     inverse_of: 'creator'
   )
 
-  has_and_belongs_to_many :shares, class_name: 'Notebook', join_table: 'shares'
+  has_many :shares, dependent: :destroy
+  has_many :shared_notebooks, through: :shares, source: :notebook
   has_and_belongs_to_many :stars, class_name: 'Notebook', join_table: 'stars'
   has_many :executions, dependent: :destroy
   has_many :execution_histories, dependent: :destroy
@@ -270,7 +271,7 @@ class User < ApplicationRecord
     return false unless notebook.custom_edit_check(self, use_admin)
     notebook.owner == self ||
       groups_editor.include?(notebook.owner) ||
-      shares.include?(notebook) ||
+      shares.exists?(notebook_id: notebook.id, can_edit: true) ||
       (use_admin && admin?)
   end
 
@@ -281,6 +282,7 @@ class User < ApplicationRecord
     notebook.public ||
       can_edit?(notebook, use_admin) ||
       groups.include?(notebook.owner) ||
+      shares.exists?(notebook_id: notebook.id) ||
       (use_admin && admin?)
   end
 
